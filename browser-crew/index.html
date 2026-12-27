@@ -485,29 +485,30 @@ function field(x, text) {
   }
 }
 
-// Gear icon replaces the Wi-Fi symbol. Centre (GEAR_X, GEAR_Y).
-const GEAR_X = 310, GEAR_Y = 26;
-function gear(color, bg) {
-  ctx.save();
-  ctx.translate(GEAR_X + 0.5, GEAR_Y + 0.5);
-  ctx.fillStyle = css(color);
-  ctx.beginPath(); ctx.arc(0, 0, 5, 0, Math.PI * 2); ctx.fill();
-  for (let i = 0; i < 8; i++) {
-    ctx.save();
-    ctx.rotate(i * Math.PI / 4);
-    ctx.fillRect(-1.5, -8, 3, 3.5);
-    ctx.restore();
-  }
-  ctx.fillStyle = css(bg);
-  ctx.beginPath(); ctx.arc(0, 0, 2, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
+// Gear icon replaces the Wi-Fi symbol. Drawn as a 7x7 pixel bitmap on the
+// same grid as the header digits (2 px wide, 3 px tall cells, same rows).
+const GEAR_X = 302;
+const GEAR_BITMAP = [
+  '...X...',
+  '.XXXXX.',
+  'XX...XX',
+  'XX...XX',
+  'XX...XX',
+  '.XXXXX.',
+  '...X...'
+];
+function gear(color) {
+  GEAR_BITMAP.forEach((row, r) => {
+    for (let c = 0; c < row.length; c++)
+      if (row[c] === 'X') rect(GEAR_X + 2 * c, 11 + 3 * r, 2, 3, color);
+  });
 }
 
 function header(clock, date) {
   rect(0, 0, 320, 32, C.dark);
   field(22, clock);
   field(162, date);
-  gear(C.gear, C.dark);
+  gear(C.pure);
 }
 
 function ladder(j, p) {
@@ -716,7 +717,7 @@ canvas.addEventListener('click', (e) => {
   const r = canvas.getBoundingClientRect();
   const lx = (e.clientX - r.left) / r.width * 320;
   const ly = (e.clientY - r.top) / r.height * 240;
-  if (lx >= 298 && lx <= 322 && ly >= 4 && ly <= 48) { openPanel(); return; }
+  if (lx >= 298 && lx <= 320 && ly >= 6 && ly <= 36) { openPanel(); return; }
   if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
   else document.exitFullscreen?.();
 });
