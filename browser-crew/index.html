@@ -82,7 +82,24 @@
   Browser Crew: browser port of SegmentCrew (MIT, Copyright 2026 SegmentCrew contributors),
   based on include/Crew.hpp, include/Segments.hpp, src/crew.cpp and include/Readout.hpp
   of https://github.com/pcupit/segmentcrew.
-  Shows Vienna time. Settings: day/night mode, brightness, resolution (gear icon).
+
+  Status: development step, not a finished product.
+  - Shows Vienna time with the original animation logic (scheduler, workers, ladders, cargo).
+  - Settings via the star icon: day/night mode, brightness, resolution. Click the image for fullscreen, F also works.
+
+  Why this version exists:
+  1. Screensaver: the HTML page is the test bed for a later desktop screensaver (.saver / .scr),
+     which would wrap this page in a WebView. The logic is kept free of browser-only calls so it can be
+     moved to other runtimes.
+  2. Classic Macintosh (Macintosh SE FDHD, 512x342, 1 bit): the pure logic (Crew.hpp, Segments.hpp)
+     is a candidate for a Toolbox app. Float maths and the cubic entrances() search may need
+     simplifying on a 68000 without FPU.
+  3. Commodore 64 (next target): 1 MHz 6510, 8-bit, no floats, hardware sprites. The animation
+     would need fixed-point maths, a smaller planner for entrances(), and a 320x200 hires bitmap
+     renderer. This is a rewrite of the rendering and most of the maths, using this page as the reference
+     output.
+
+  Reference: the browser version is the canonical behaviour to compare other ports against.
 */
 'use strict';
 
