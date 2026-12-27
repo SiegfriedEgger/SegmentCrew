@@ -10,6 +10,15 @@ https://github.com/user-attachments/assets/ad25279e-2de2-401a-99f7-69cb9bb45ae7
 
 A crew of tiny workers climbs ladders, passes glowing bars between them and rebuilds the clock every minute. Runs on the 4 MB ESP32-2432S028 / HW-458 dual-USB Cheap Yellow Display with an ILI9341-compatible panel. Uses Sydney time with daylight saving.
 
+## Browser Crew (Entwicklungsversion)
+
+Eine Browser-Version derselben Animation, als einzelne HTML-Datei, mit Tag-/Nacht-Modus, Helligkeit und Auflösung. Entwicklungsschritt für Screensaver, Raspberry Pi, alten Macintosh SE und C64.
+
+- [Ordner browser-crew](https://github.com/SiegfriedEgger/segmentcrew/tree/browser-crew/browser-crew) (Branch `browser-crew`)
+- [Status und Ziele](https://github.com/SiegfriedEgger/segmentcrew/blob/browser-crew/browser-crew/README.md#status-und-ziele)
+- [index.html ansehen](https://github.com/SiegfriedEgger/segmentcrew/blob/browser-crew/browser-crew/index.html) · [Rohdatei](https://raw.githubusercontent.com/SiegfriedEgger/segmentcrew/browser-crew/browser-crew/index.html) · [ZIP des Branches](https://github.com/SiegfriedEgger/segmentcrew/archive/refs/heads/browser-crew.zip)
+- [Raspberry-Pi-Kiosk-Anleitung (Entwurf)](https://github.com/SiegfriedEgger/segmentcrew/tree/browser-crew/browser-crew/pi-kiosk)
+
 ## Getting started
 
 1. Follow [Linux build](#linux-build) and [USB and first flash](#usb-and-first-flash). Back up the board before replacing its firmware.
