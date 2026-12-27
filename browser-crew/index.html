@@ -487,15 +487,16 @@ function field(x, text) {
 
 // Gear icon replaces the Wi-Fi symbol. Drawn as a 7x7 pixel bitmap on the
 // same grid as the header digits (2 px wide, 3 px tall cells, same rows).
-const GEAR_X = 302;
+// Settings icon: a 5x7 star on the same grid as the header digits.
+const GEAR_X = 306;
 const GEAR_BITMAP = [
-  '...X...',
-  '.XXXXX.',
-  'XX...XX',
-  'XX...XX',
-  'XX...XX',
-  '.XXXXX.',
-  '...X...'
+  '..X..',
+  'X.X.X',
+  '.XXX.',
+  'XXXXX',
+  '.XXX.',
+  'X.X.X',
+  '..X..'
 ];
 function gear(color) {
   GEAR_BITMAP.forEach((row, r) => {
@@ -507,7 +508,7 @@ function gear(color) {
 function header(clock, date) {
   rect(0, 0, 320, 32, C.dark);
   field(22, clock);
-  field(162, date);
+  field(156, date);
   gear(C.pure);
 }
 
