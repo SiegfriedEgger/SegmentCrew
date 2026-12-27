@@ -142,7 +142,7 @@ const C = {
 
 // ---------- settings ----------
 const STORE_KEY = 'browsercrew.settings';
-const DEFAULTS = { mode: 'auto', dayBright: 80, nightBright: 35, res: 'auto', nightOff: false };
+const DEFAULTS = { mode: 'auto', dayBright: 80, nightBright: 35, res: 'auto', nightOff: true };
 function loadSettings() {
   try {
     return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(STORE_KEY) || '{}'));
