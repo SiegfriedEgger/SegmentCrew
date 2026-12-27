@@ -65,6 +65,7 @@
 
     <label class="row">Tag <input type="range" id="dayB" min="10" max="100" step="5"><output id="dayBv"></output></label>
     <label class="row">Nacht <input type="range" id="nightB" min="5" max="100" step="5"><output id="nightBv"></output></label>
+    <label class="opt"><input type="checkbox" id="nightOff"> Nachts aus (0–6 Uhr), gegen Einbrennen</label>
     <label class="row">Auflösung
       <select id="res">
         <option value="auto">Automatisch</option>
@@ -141,7 +142,7 @@ const C = {
 
 // ---------- settings ----------
 const STORE_KEY = 'browsercrew.settings';
-const DEFAULTS = { mode: 'auto', dayBright: 100, nightBright: 35, res: 'auto' };
+const DEFAULTS = { mode: 'auto', dayBright: 80, nightBright: 35, res: 'auto', nightOff: false };
 function loadSettings() {
   try {
     return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(STORE_KEY) || '{}'));
@@ -623,10 +624,20 @@ function isNight(hour) {
   return hour >= 22 || hour < 7;
 }
 
-function paintFrame(face, dots, t, clock, date) {
+// Pixel shift against image retention: the whole picture moves by at most
+// 1-2 px, one step per minute, along a fixed loop (stays inside the frame).
+const SHIFT = [[0,0],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1]];
+function shiftFor(minuteEpoch) {
+  return SHIFT[Math.floor(minuteEpoch / 60) % SHIFT.length];
+}
+
+function paintFrame(face, dots, t, clock, date, minuteEpoch) {
   ctx.setTransform(curScale, 0, 0, curScale, 0, 0);
   ctx.fillStyle = css(C.dark);
   ctx.fillRect(0, 0, 320, 240);
+  const [sx, sy] = shiftFor(minuteEpoch);
+  ctx.save();
+  ctx.translate(sx, sy);
   header(clock, date);
 
   ctx.save();
@@ -645,6 +656,7 @@ function paintFrame(face, dots, t, clock, date) {
       cargo(actors[i]);
       worker(actors[i]);
     }
+  ctx.restore();
   ctx.restore();
 }
 
@@ -684,15 +696,22 @@ function frame() {
     const due = approaching ? minute + 60 : minute;
     if (state.deadline !== due) state.deadline = due;
     const t = approaching ? phase - NORMAL_START : phase + BOUNDARY;
-    paintFrame(plan.stationary(t), dots, t, clock, date);
+    paintFrame(plan.stationary(t), dots, t, clock, date, minute);
   } else {
     state.deadline = 0;
-    paintFrame(faceAt(minute), dots, -LEAD - 1, clock, date);
+    paintFrame(faceAt(minute), dots, -LEAD - 1, clock, date, minute);
   }
 
   const night = isNight(+v.hour);
   const bright = (night ? settings.nightBright : settings.dayBright) / 100;
   applyDim(night, bright);
+
+  // Screen off 0-6 Uhr (burn-in protection), if enabled
+  if (settings.nightOff && +v.hour < 6) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
 
   requestAnimationFrame(frame);
 }
@@ -705,12 +724,14 @@ const nightB = document.getElementById('nightB');
 const dayBv = document.getElementById('dayBv');
 const nightBv = document.getElementById('nightBv');
 const resSel = document.getElementById('res');
+const nightOff = document.getElementById('nightOff');
 
 function syncPanel() {
   for (const r of document.querySelectorAll('input[name=mode]')) r.checked = r.value === settings.mode;
   dayB.value = settings.dayBright; dayBv.textContent = settings.dayBright + ' %';
   nightB.value = settings.nightBright; nightBv.textContent = settings.nightBright + ' %';
   resSel.value = String(settings.res);
+  nightOff.checked = !!settings.nightOff;
 }
 function openPanel() { syncPanel(); panel.hidden = false; }
 function closePanel() { panel.hidden = true; }
@@ -723,6 +744,7 @@ dayB.addEventListener('input', () => {
 nightB.addEventListener('input', () => {
   settings.nightBright = +nightB.value; nightBv.textContent = nightB.value + ' %'; saveSettings();
 });
+nightOff.addEventListener('change', () => { settings.nightOff = nightOff.checked; saveSettings(); });
 resSel.addEventListener('change', () => {
   settings.res = resSel.value; saveSettings(); applyResolution();
 });
