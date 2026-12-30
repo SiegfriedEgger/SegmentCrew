@@ -1,47 +1,77 @@
-; C64 UHR in Maschinensprache, Stufe 1 (HH:MM, ohne Sekunden)
-; Start: SYS 2064 (Autostart). Danach vier Ziffern eingeben: hhmm.
+; C64 UHR in Maschinensprache, Stufe 2
+; Ablauf: ZEIT? (hhmm) -> LAUFSCHRIFT? (J/N) -> bis zu 10 Texte -> endloser Lauf
+; Uhr: grosse Ziffern (6x10 Zeichen, 2x2 Bloecke je Bildpunkt)
+; Laufschrift: eigener Zeichensatz, jeder Buchstabe 2x2 Zeichen gross
 ; Minuten zaehlen aus Bildwechseln (PAL, 50 Hz, 3000 Bilder = 1 Minute).
 
 .setcpu "6502"
 
-SCREEN = $0400
-COLRAM = $D800
-GETIN  = $FFE4
+SCREEN  = $0400
+COLRAM  = $D800
+GETIN   = $FFE4
+CHARSET = $3000         ; eigener Zeichensatz (VIC-Bank 0)
+TEXTBUF = $3800         ; Laufschrift-Puffer (Bildschirmcodes, 0 = Luecke)
+TEXTMAX = 30            ; Zeichen je Text
+NTEXT   = 10            ; hoechstens 10 Texte
+WTOP    = $06F8         ; Zeile 19
+WBOT    = $0720         ; Zeile 20
 
 .segment "ZEROPAGE"
 gptr:   .res 2
 rp:     .res 2
+sp:     .res 2          ; Fensterzeiger Laufschrift
+bp:     .res 2          ; Schreibzeiger Puffer
 
 .segment "BSS"
-hh:     .res 1
-mm:     .res 1
-cnt:    .res 2
-dsel:   .res 1
-xcol:   .res 1
-bits:   .res 1
-mask:   .res 1
-rowidx: .res 1
-ones:   .res 1
-digs:   .res 4
-tmp:    .res 1
-idx:    .res 1
-f50:    .res 1
+hh:       .res 1
+mm:       .res 1
+cnt:      .res 2
+f50:      .res 1
 colon_on: .res 1
-wtick:  .res 1
-pos:    .res 1
-shift:  .res 1
+wtick:    .res 1
+shift:    .res 1
+dsel:     .res 1
+xcol:     .res 1
+rowidx:   .res 1
+bits:     .res 1
+mask:     .res 1
+tmp:      .res 1
+ones:     .res 1
+digs:     .res 4
+idx:      .res 1
+scroll_on: .res 1
+ntext:    .res 1
+tlen:     .res 1
+endp:     .res 2          ; letzte Fensterposition
+gapv:     .res 1
+gapn:     .res 1
+gapg:     .res 1          ; Luecke zwischen Texten in Schritten
+wsave:    .res 1
+scnt:     .res 1
+gbuf:     .res 8
+key:      .res 1          ; Font-Code des Zeichens (Puffer)
+ech:      .res 1          ; Bildschirmcode fuer die Anzeige bei der Eingabe
 
 .segment "CODE"
 
 start:
-        ; Eingabeaufforderung "ZEIT?" (Bildschirmcodes)
-        ldx #0
-prompt_loop:
-        lda prompt,x
-        sta SCREEN,x
-        inx
-        cpx #5
-        bne prompt_loop
+        lda #0
+        sta $D020
+        sta $D021
+        lda #$17                ; Kleinschrift-Zeichensatz (ROM) fuer Eingabe
+        sta $D018
+        lda #32
+        jsr clear_screen
+
+        lda #<s_time
+        sta gptr
+        lda #>s_time
+        sta gptr+1
+        lda #<SCREEN
+        sta rp
+        lda #>SCREEN
+        sta rp+1
+        jsr puts
         ; vier Ziffern einlesen (Index im Speicher, GETIN veraendert X)
         lda #0
         sta idx
@@ -59,7 +89,7 @@ getk:
         sta digs,x
         clc
         adc #$30
-        sta SCREEN+6,x
+        sta SCREEN+25,x
         inc idx
         lda idx
         cmp #4
@@ -97,37 +127,44 @@ hh_ok:
 mm_ok:
         sta mm
 
-        lda #0
-        sta $D020
-        sta $D021
-        lda #$17
+        ; Laufschrift ja/nein
+        lda #<s_lauf
+        sta gptr
+        lda #>s_lauf
+        sta gptr+1
+        lda #<(SCREEN+80)
+        sta rp
+        lda #>(SCREEN+80)
+        sta rp+1
+        jsr ask_yn
+        sta scroll_on
+        beq no_text
+        jsr text_input          ; setzt scroll_on=0, wenn kein Text kommt
+no_text:
+
+        jsr build_charset
+        lda #$1C                ; Zeichensatz bei $3000, Bildschirm bei $0400
         sta $D018
-        ldx #0
-clr:
-        lda #32
-        sta SCREEN,x
-        sta SCREEN+$100,x
-        sta SCREEN+$200,x
-        sta SCREEN+$300,x
-        lda #1
-        sta COLRAM,x
-        sta COLRAM+$100,x
-        sta COLRAM+$200,x
-        sta COLRAM+$300,x
-        inx
-        bne clr
+        lda #0
+        jsr clear_screen
 
         lda #0
         sta cnt
         sta cnt+1
         sta f50
         sta wtick
-        sta pos
         sta shift
         jsr apply_shift
         lda #1
         sta colon_on
         jsr draw_all
+        lda scroll_on
+        beq mainloop
+        lda #<TEXTBUF
+        sta sp
+        lda #>TEXTBUF
+        sta sp+1
+        jsr scroll_draw
 
 mainloop:
         jsr wait_frame
@@ -148,6 +185,8 @@ no_sec:
         bne no_worker
         lda #0
         sta wtick
+        lda scroll_on
+        beq no_worker
         jsr scroll_step
 no_worker:
         inc cnt
@@ -182,6 +221,676 @@ tickdraw:
         jsr draw_all
         jmp mainloop
 
+; ---------------------------------------------------------------
+; Eingabe der Laufschrift-Texte
+; ---------------------------------------------------------------
+text_input:
+        jsr ask_gap
+        lda #<TEXTBUF
+        sta bp
+        lda #>TEXTBUF
+        sta bp+1
+        ldx #20
+        jsr put_zeros           ; Vorlauf: 20 Luecken
+        lda #0
+        sta ntext
+
+ti_next:
+        ldx #0                  ; Zeilen 7..11 leeren
+        lda #32
+ti_c7:
+        sta SCREEN+280,x
+        inx
+        cpx #240
+        bne ti_c7
+        lda #<s_text            ; Zeile 7: "Text n - bitte eingeben:"
+        sta gptr
+        lda #>s_text
+        sta gptr+1
+        lda #<(SCREEN+280)
+        sta rp
+        lda #>(SCREEN+280)
+        sta rp+1
+        jsr puts                ; Y = 5
+        lda ntext
+        clc
+        adc #1
+        cmp #10
+        bcc ti_1digit
+        lda #49                 ; "10"
+        sta SCREEN+285
+        lda #48
+        sta SCREEN+286
+        ldx #7
+        jmp ti_rest
+ti_1digit:
+        clc
+        adc #48
+        sta SCREEN+285
+        ldx #6
+ti_rest:
+        stx tmp
+        lda #<s_rest
+        sta gptr
+        lda #>s_rest
+        sta gptr+1
+        lda #<(SCREEN+280)
+        clc
+        adc tmp
+        sta rp
+        lda #>(SCREEN+280)
+        adc #0
+        sta rp+1
+        jsr puts
+        lda #<s_hint            ; Zeile 9: Hinweis
+        sta gptr
+        lda #>s_hint
+        sta gptr+1
+        lda #<(SCREEN+400)      ; Zeile 10: Hinweis
+        sta rp
+        lda #>(SCREEN+400)
+        sta rp+1
+        jsr puts
+        lda #<(SCREEN+360)      ; Zeile 9: Eingabe (Zeile 8 bleibt frei)
+        sta rp
+        lda #>(SCREEN+360)
+        sta rp+1
+        lda #0
+        sta tlen
+
+; Zeichensatz: Codes 1..26 = A-Z (Shift-Taste), 27..52 = a-z (ohne Shift),
+; 53..62 = Satzzeichen (ptab_in), 63 = Punkt, 0 = Leerzeichen. ech = Bildschirmcode fuer die Anzeige.
+ti_key:
+        jsr GETIN
+        cmp #0
+        beq ti_key
+        cmp #13
+        bne :+
+        jmp ti_enter
+:       cmp #20
+        bne :+
+        jmp ti_del
+:       cmp #32
+        bne ti_nsp
+        lda #0                  ; Leerzeichen = Luecke
+        sta key
+        lda #32
+        sta ech
+        jmp ti_store
+ti_nsp:
+        cmp #46                 ; Punkt = Code 63
+        bne ti_nd
+        lda #63
+        sta key
+        lda #46
+        sta ech
+        jmp ti_store
+ti_nd:
+        sta ech
+        ldx #0
+ti_sl:
+        cmp ptab_in,x           ; Satzzeichen aus der Tabelle -> Codes 53..62
+        beq ti_sym
+        inx
+        cpx #10
+        bne ti_sl
+        jmp ti_notalpha
+ti_sym:
+        txa
+        clc
+        adc #53
+        sta key
+        jmp ti_store
+ti_notalpha:
+        cmp #65
+        bcc ti_ign
+        cmp #91
+        bcs ti_notup
+        sec                     ; ohne Shift -> Kleinbuchstabe
+        sbc #64
+        sta ech
+        clc
+        adc #26
+        sta key
+        jmp ti_store
+ti_notup:
+        cmp #97
+        bcc ti_shift
+        cmp #123
+        bcs ti_shift
+        sec                     ; Kleinbuchstabe (PETSCII 97..122)
+        sbc #96
+        sta ech
+        clc
+        adc #26
+        sta key
+        jmp ti_store
+ti_shift:
+        cmp #193
+        bcc ti_ign
+        cmp #219
+        bcs ti_ign
+        sec                     ; Shift-Buchstabe -> Grossbuchstabe
+        sbc #192
+        sta key
+        clc
+        adc #64
+        sta ech
+        jmp ti_store
+ti_ign:
+        jmp ti_key
+ti_store:
+        lda tlen
+        cmp #TEXTMAX
+        bcs ti_ign
+        ldy #0
+        lda key
+        sta (bp),y
+        inc bp
+        bne ti_ec
+        inc bp+1
+ti_ec:
+        ldy tlen
+        lda ech
+        sta (rp),y
+        inc tlen
+        jmp ti_key
+
+ti_del:
+        lda tlen
+        bne :+
+        jmp ti_key
+:       dec tlen
+        lda bp
+        bne ti_d1
+        dec bp+1
+ti_d1:
+        dec bp
+        ldy tlen
+        lda #32
+        sta (rp),y
+        jmp ti_key
+
+ti_enter:
+        lda tlen
+        bne ti_have
+        lda ntext
+        bne ti_end
+        lda #0                  ; gar kein Text: Laufschrift aus
+        sta scroll_on
+        rts
+ti_have:
+        ldx gapg
+        jsr put_zeros           ; Luecke zwischen Texten (Abstand)
+        inc ntext
+        lda ntext
+        cmp #NTEXT
+        beq ti_end
+        lda #<s_more
+        sta gptr
+        lda #>s_more
+        sta gptr+1
+        lda #<(SCREEN+480)      ; Zeile 12
+        sta rp
+        lda #>(SCREEN+480)
+        sta rp+1
+        jsr ask_yn
+        beq ti_end
+        jmp ti_next
+ti_end:
+        ldx #20
+        jsr put_zeros           ; Nachlauf: 20 Luecken
+        lda bp
+        sec
+        sbc #20
+        sta endp
+        lda bp+1
+        sbc #0
+        sta endp+1
+        lda #1
+        sta scroll_on
+        rts
+
+; X Nullen an bp schreiben, bp weitersetzen
+put_zeros:
+        cpx #0
+        beq pz3
+        ldy #0
+pz1:
+        lda #0
+        sta (bp),y
+        inc bp
+        bne pz2
+        inc bp+1
+pz2:
+        dex
+        bne pz1
+pz3:
+        rts
+
+; Abstand zwischen Texten in Sekunden (Vorgabe 3). Ergebnis: gapg = Schritte
+; (1 Schritt = 12 Bilder = 0,24 s). Eingabe: 1-2 Ziffern, RETURN.
+ask_gap:
+        lda #<s_gap1
+        sta gptr
+        lda #>s_gap1
+        sta gptr+1
+        lda #<(SCREEN+160)
+        sta rp
+        lda #>(SCREEN+160)
+        sta rp+1
+        jsr puts
+        lda #<s_gap2
+        sta gptr
+        lda #>s_gap2
+        sta gptr+1
+        lda #<(SCREEN+200)
+        sta rp
+        lda #>(SCREEN+200)
+        sta rp+1
+        jsr puts
+        sty tlen
+        lda #0
+        sta gapv
+        sta gapn
+ag1:
+        jsr GETIN
+        cmp #0
+        beq ag1
+        cmp #13
+        beq ag_done
+        cmp #48
+        bcc ag1
+        cmp #58
+        bcs ag1
+        sta key
+        lda gapn
+        cmp #2
+        bcs ag1
+        ldy tlen
+        lda key                 ; Ziffern haben denselben Bildschirmcode
+        sta (rp),y
+        inc tlen
+        lda gapv                ; gapv = gapv*10 + Ziffer
+        asl a
+        sta tmp
+        asl a
+        asl a
+        clc
+        adc tmp
+        sta gapv
+        lda key
+        sec
+        sbc #48
+        clc
+        adc gapv
+        sta gapv
+        inc gapn
+        jmp ag1
+ag_done:
+        lda gapn
+        bne ag_have
+        lda #3                  ; Vorgabe 3 Sekunden
+        sta gapv
+ag_have:
+        lda gapv
+        cmp #21
+        bcc ag_ok
+        lda #20
+        sta gapv
+ag_ok:
+        ldx gapv
+        lda gap_tab,x
+        sta gapg
+        rts
+
+; Sekunden (0..20) -> Schritte: floor(Sekunden * 50 / 12)
+gap_tab:
+        .byte 0,4,8,12,16,20,25,29,33,37,41,45,50,54,58,62,66,70,75,79,83
+
+; ---------------------------------------------------------------
+; Text ab gptr (ASCII, 0-Ende) nach rp schreiben. Y = Laenge danach
+; ---------------------------------------------------------------
+puts:
+        ldy #0
+pu1:
+        lda (gptr),y
+        beq pu2
+        cmp #96
+        bcc pu4
+        sec
+        sbc #96                 ; Kleinbuchstabe -> Code 1..26
+pu4:
+        sta (rp),y
+        iny
+        jmp pu1
+pu2:
+        rts
+
+; Ja/Nein: Frage ab gptr an rp, Antwort wird angehaengt. A=1 ja, A=0 nein
+ask_yn:
+        jsr puts
+        sty tlen
+ay1:
+        jsr GETIN
+        cmp #0
+        beq ay1
+        cmp #106                ; j
+        beq ayes
+        cmp #74                 ; J
+        beq ayes
+        cmp #110                ; n
+        beq ano
+        cmp #78                 ; N
+        beq ano
+        jmp ay1
+ayes:
+        lda #74                 ; J (Grossbuchstabe)
+        ldy tlen
+        sta (rp),y
+        lda #1
+        rts
+ano:
+        lda #78                 ; N (Grossbuchstabe)
+        ldy tlen
+        sta (rp),y
+        lda #0
+        rts
+
+; ---------------------------------------------------------------
+; Eigener Zeichensatz: jeder Code s (1..63) wird zu 4 Zeichen:
+; oben links (4s+0), oben rechts (4s+1), unten links (4s+2), unten rechts (4s+3).
+; Vorlage: Grossbuchstaben-ROM bei $D000 (sichtbar bei $01=$33).
+; Code 0 = Luecke (Slot 0), Slot 1 = voller Block (fuer die Uhr).
+; ---------------------------------------------------------------
+build_charset:
+        sei
+        lda $01
+        sta wsave
+        lda #$33                ; Zeichen-ROM sichtbar bei $D000
+        sta $01
+
+        lda #0
+        ldy #0
+bc_z:   sta CHARSET,y           ; Slots 0..3 leeren
+        iny
+        cpy #32
+        bne bc_z
+        lda #$FF
+        ldy #0
+bc_f:   sta CHARSET+8,y         ; Slot 1 = voller Block
+        iny
+        cpy #8
+        bne bc_f
+
+        lda #$08                ; Quelle: $D000 + 8 (Code 1, Grossbuchstaben)
+        sta gptr
+        lda #$D0
+        sta gptr+1
+        lda #$20                ; Ziel: $3000 + 32 (Code 1)
+        sta rp
+        lda #$30
+        sta rp+1
+        lda #1
+        sta scnt
+
+bc_s:
+        ldy #0
+bc_c:   lda (gptr),y            ; 8 Zeilen der Vorlage holen
+        sta gbuf,y
+        iny
+        cpy #8
+        bne bc_c
+
+        ldy #0
+bc_k:                           ; k = q*8 + r, q = Quadrant 0..3, r = Zeile 0..7
+        tya
+        lsr a
+        lsr a
+        lsr a
+        lsr a                   ; A = k>>4
+        asl a
+        asl a                   ; * 4
+        sta tmp
+        tya
+        and #7
+        lsr a                   ; (k&7)>>1
+        ora tmp
+        tax
+        lda gbuf,x
+        sta bits
+        tya
+        and #8                  ; ungerade Quadrant = rechte Haelfte
+        beq bc_hi
+        lda bits
+        and #15
+        jmp bc_ex
+bc_hi:
+        lda bits
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+bc_ex:
+        tax
+        lda expt,x
+        sta (rp),y
+        iny
+        cpy #32
+        bne bc_k
+
+        lda rp
+        clc
+        adc #32
+        sta rp
+        bcc bc_r
+        inc rp+1
+bc_r:
+        lda gptr
+        clc
+        adc #8
+        sta gptr
+        bcc bc_r2
+        inc gptr+1
+bc_r2:
+        inc scnt
+        lda scnt
+        cmp #27                 ; ab Code 27: Kleinbuchstaben a..z aus $D800
+        bne bc_m2
+        lda #$08
+        sta gptr
+        lda #$D8
+        sta gptr+1
+bc_m2:
+        lda scnt
+        cmp #53
+        bcc bc_m3
+        cmp #63
+        bcs bc_m3
+        sec                     ; Codes 53..62: Satzzeichen aus ptab_in
+        sbc #53
+        tax
+        lda ptab_in,x
+        jsr setsrc
+bc_m3:
+        lda scnt
+        cmp #63                 ; Code 63 = Punkt (ROM-Zeichen 46)
+        bne bc_m4
+        lda #46
+        jsr setsrc
+bc_m4:
+        lda scnt
+        cmp #64
+        beq bc_done
+        jmp bc_s
+bc_done:
+        lda wsave
+        sta $01
+        cli
+        rts
+
+; A = ROM-Zeichencode -> gptr = $D000 + 8*A
+setsrc:
+        sta tmp
+        asl a
+        asl a
+        asl a
+        sta gptr
+        lda tmp
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        lsr a
+        clc
+        adc #$D0
+        sta gptr+1
+        rts
+
+; ---------------------------------------------------------------
+; Laufschrift: Fenster bei sp (20 Zeichen = 40 Spalten), Richtung: nach links
+; ---------------------------------------------------------------
+scroll_step:
+        inc sp
+        bne ss_chk
+        inc sp+1
+ss_chk:
+        lda sp
+        cmp endp
+        bne scroll_draw
+        lda sp+1
+        cmp endp+1
+        bne scroll_draw
+        lda #<TEXTBUF           ; am Ende: wieder von vorn
+        sta sp
+        lda #>TEXTBUF
+        sta sp+1
+scroll_draw:
+        ldy #0
+sd1:
+        lda (sp),y
+        beq sd_blank
+        asl a
+        asl a
+        sta tmp
+        tya
+        asl a
+        tax
+        lda tmp
+        sta WTOP,x
+        clc
+        adc #1
+        sta WTOP+1,x
+        lda tmp
+        clc
+        adc #2
+        sta WBOT,x
+        lda tmp
+        clc
+        adc #3
+        sta WBOT+1,x
+        jmp sd_next
+sd_blank:
+        tya
+        asl a
+        tax
+        lda #0
+        sta WTOP,x
+        sta WTOP+1,x
+        sta WBOT,x
+        sta WBOT+1,x
+sd_next:
+        iny
+        cpy #20
+        bne sd1
+        rts
+
+; ---------------------------------------------------------------
+; Uhr: Ziffern 6x10 Zeichen, Startzeile 5
+; A = Ziffer (0..11), X = Startspalte
+; ---------------------------------------------------------------
+draw_big:
+        sta dsel
+        stx xcol
+        asl a
+        asl a
+        clc
+        adc dsel                ; A = dsel*5
+        clc
+        adc #<glyphs
+        sta gptr
+        lda #>glyphs
+        adc #0
+        sta gptr+1
+        lda #<(SCREEN+200)
+        clc
+        adc xcol
+        sta rp
+        lda #>(SCREEN+200)
+        adc #0
+        sta rp+1
+        lda #0
+        sta rowidx
+db_row:
+        lda rowidx
+        lsr a
+        tay
+        lda (gptr),y            ; Quellzeile = rowidx/2
+        sta bits
+        lda #4
+        sta mask
+        ldy #0
+db_pair:
+        lda bits
+        and mask
+        beq db_z
+        lda #1                  ; Block
+        bne db_w
+db_z:
+        lda #0                  ; Luecke
+db_w:
+        sta (rp),y
+        iny
+        sta (rp),y
+        iny
+        lsr mask
+        cpy #6
+        bne db_pair
+        lda rp
+        clc
+        adc #40
+        sta rp
+        bcc db_r2
+        inc rp+1
+db_r2:
+        inc rowidx
+        lda rowidx
+        cmp #10
+        bne db_row
+        rts
+
+draw_all:
+        lda hh
+        jsr div10
+        sta ones
+        txa
+        ldx #4
+        jsr draw_big
+        lda ones
+        ldx #11
+        jsr draw_big
+        jsr draw_colon
+        lda mm
+        jsr div10
+        sta ones
+        txa
+        ldx #25
+        jsr draw_big
+        lda ones
+        ldx #32
+        jsr draw_big
+        rts
+
 ; Doppelpunkt an oder aus (Ziffer 10 = an, 11 = leer)
 draw_colon:
         lda colon_on
@@ -191,10 +900,12 @@ draw_colon:
 colon_off:
         lda #11
 colon_do:
-        ldx #19
-        jmp draw_digit
+        ldx #18
+        jmp draw_big
 
-; Feinscroll gegen Einbrennen: jede Minute ein Pixel weiter (horizontal und vertikal)
+; ---------------------------------------------------------------
+; Feinscroll gegen Einbrennen: jede Minute ein Pixel weiter
+; ---------------------------------------------------------------
 shift_step:
         inc shift
         jsr apply_shift
@@ -220,30 +931,6 @@ apply_shift:
         sta $D011
         rts
 
-; Laufschrift in Zeile 17: Fenster aus scrmsg ab Position pos
-WROW = $06A8
-scroll_step:
-        ldx #0
-sc_loop:
-        txa
-        clc
-        adc pos
-        tay
-        lda scrmsg,y
-        sta WROW,x
-        inx
-        cpx #40
-        bne sc_loop
-        lda pos
-        beq sc_wrap
-        dec pos
-        jmp sc_done
-sc_wrap:
-        lda #53
-        sta pos
-sc_done:
-        rts
-
 ; Wartet, bis ein neues Bild beginnt (Rasterzeile 0 mit Bit 8 = 0)
 wait_frame:
 wf1:
@@ -256,29 +943,6 @@ wf2:
         beq wf2
         rts
 
-; Zeichnet HH:MM in Zeile 10-14, Spalten 11,15,19(:),22,26
-draw_all:
-        lda hh
-        jsr div10
-        sta ones
-        txa
-        ldx #11
-        jsr draw_digit
-        lda ones
-        ldx #15
-        jsr draw_digit
-        jsr draw_colon
-        lda mm
-        jsr div10
-        sta ones
-        txa
-        ldx #22
-        jsr draw_digit
-        lda ones
-        ldx #26
-        jsr draw_digit
-        rts
-
 ; A = Zahl (0..99) -> A = Einer, X = Zehner
 div10:
         ldx #0
@@ -289,63 +953,6 @@ d10:
         inx
         jmp d10
 d10done:
-        rts
-
-; A = Ziffer (0..10), X = Startspalte
-draw_digit:
-        sta dsel
-        stx xcol
-        asl a                   ; A = dsel * 5
-        asl a
-        clc
-        adc dsel
-        clc
-        adc #<glyphs
-        sta gptr
-        lda #>glyphs
-        adc #0
-        sta gptr+1
-        lda #$90                ; Bildschirmadresse Zeile 10 + Spalte
-        clc
-        adc xcol
-        sta rp
-        lda #$05
-        adc #0
-        sta rp+1
-        ldx #0
-rowloop:
-        stx rowidx
-        ldy rowidx
-        lda (gptr),y
-        sta bits
-        lda #4
-        sta mask
-        ldy #0
-colloop:
-        lda bits
-        and mask
-        beq blank
-        lda #160                ; ausgefuellter Block
-        bne putc
-blank:
-        lda #32                 ; Leerzeichen
-putc:
-        sta (rp),y
-        lsr mask
-        iny
-        cpy #3
-        bne colloop
-        lda rp
-        clc
-        adc #40
-        sta rp
-        lda rp+1
-        adc #0
-        sta rp+1
-        ldx rowidx
-        inx
-        cpx #5
-        bne rowloop
         rts
 
 ; 5 Zeilen pro Ziffer, 3 Spalten, Bit 4/2/1 = linke/mittlere/rechte Spalte
@@ -363,14 +970,40 @@ glyphs:
         .byte 0,2,0,2,0         ; Doppelpunkt
         .byte 0,0,0,0,0         ; leer
 
-; Bildschirmcodes fuer "ZEIT?"
-prompt:
-        .byte 26,5,9,20,63
+; Verdopplung der 4 Bits: n -> 8 Bit (jedes Bit zweimal)
+expt:
+        .byte 0,3,12,15,48,51,60,63,192,195,204,207,240,243,252,255
 
-; Laufschrift: 40 Leerzeichen, "www.itteam.at" (Kleinbuchstaben), 40 Leerzeichen
-scrmsg:
-        .byte 32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32
-        .byte 32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32
-        .byte 23,23,23,46,9,20,20,5,1,13,46,1,20
-        .byte 32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32
-        .byte 32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32,32
+
+; Satzzeichen fuer die Codes 53..62 (Eingabe = Bildschirmcode)
+ptab_in:
+        .byte 33,44,63,45,58,39,40,41,38,47     ; ! , ? - : ' ( ) & /
+
+; Texte (ASCII, 0-Ende)
+s_lauf: .byte "Laufschrift? (j/n) ",0
+s_time: .byte "Uhrzeit? Bitte eingeben: ",0
+s_text: .byte "Text ",0
+s_rest: .byte " - bitte eingeben:",0
+s_hint: .byte "ENTER = Fertig",0
+s_more: .byte "Weiterer Text? (j/n) ",0
+s_gap1: .byte "Abstand zwischen den Texten",0
+s_gap2: .byte "Return=3 Sekunden oder eingeben: ",0
+
+; Loescht den Bildschirm mit Code A, Farbe Weiss
+clear_screen:
+        sta tmp
+        ldx #0
+cs1:
+        lda tmp
+        sta SCREEN,x
+        sta SCREEN+$100,x
+        sta SCREEN+$200,x
+        sta SCREEN+$300,x
+        lda #1
+        sta COLRAM,x
+        sta COLRAM+$100,x
+        sta COLRAM+$200,x
+        sta COLRAM+$300,x
+        inx
+        bne cs1
+        rts
