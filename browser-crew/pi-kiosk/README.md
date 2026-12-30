@@ -46,3 +46,16 @@ Falls der Desktop noch X11 nutzt (älteres Bookworm), stattdessen in `~/.config/
 ## 7. Test
 - Pi neu starten: Browser Crew muss im Vollbild erscheinen.
 - Zahnrad (Stern) oben rechts öffnet die Einstellungen, Klick aufs Bild schaltet Vollbild um.
+
+## Schnell-Setup mit Skript (getestet auf Raspberry Pi OS)
+
+Auf dem Pi, aus dem geklonten Repo heraus (oder vom Stick/Bootfs kopiert):
+
+```
+sudo bash browser-crew/pi-kiosk/setup-browser-crew.sh
+sudo reboot
+```
+
+Das Skript installiert Chromium, kopiert `browser-crew/index.html` nach `~/browser-crew/`,
+legt den Labwc-Autostart mit Vollbild-Kiosk an (mit `--password-store=basic`, damit kein
+Schlüsselbund-Dialog kommt) und schaltet den Desktop-Autologin ein.
