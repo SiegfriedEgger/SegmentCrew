@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Browser Crew</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  canvas{
+    width:min(100vw, calc(100vh * 4 / 3));
+    height:auto;
+    aspect-ratio:4/3;
+    background:#000;
+    cursor:pointer;
+  }
+  canvas.crisp{image-rendering:pixelated}
+
+  /* Settings panel: light design by default (no dark mode for UIs) */
+  .panel{
+    position:fixed;inset:0;
+    background:rgba(0,0,0,.25);
+    display:flex;align-items:center;justify-content:center;
+    font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;
+    color:#1d1d1f;
+  }
+  .panel[hidden]{display:none}
+  .card{
+    background:#fff;border-radius:14px;padding:20px 22px;
+    width:min(92vw,380px);box-sizing:border-box;
+    box-shadow:0 10px 40px rgba(0,0,0,.3);
+  }
+  .head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+  .head h2{font-size:18px;margin:0}
+  .head button{
+    border:0;background:#f0f0f2;border-radius:8px;width:32px;height:32px;
+    font-size:20px;line-height:1;cursor:pointer;color:#1d1d1f;
+  }
+  fieldset{border:0;padding:0;margin:0 0 14px}
+  legend{font-weight:600;margin-bottom:6px;padding:0}
+  .opt{display:block;padding:6px 0}
+  .row{display:grid;grid-template-columns:1fr 2fr 44px;align-items:center;gap:8px;margin:10px 0}
+  .row output{text-align:right;font-variant-numeric:tabular-nums}
+  .row select{width:100%;padding:6px;border-radius:8px;border:1px solid #c7c7cc;font:inherit}
+  input[type=range]{width:100%}
+  .hint{font-size:12px;color:#6e6e73;margin-top:8px}
+</style>
+</head>
+<body>
+<canvas id="c" width="320" height="240"></canvas>
+
+<div id="panel" class="panel" hidden>
+  <div class="card" id="card">
+    <div class="head">
+      <h2>Einstellungen</h2>
+      <button id="close" aria-label="Schließen">×</button>
+    </div>
+
+    <fieldset>
+      <legend>Modus</legend>
+      <label class="opt"><input type="radio" name="mode" value="tag"> Tag</label>
+      <label class="opt"><input type="radio" name="mode" value="nacht"> Nacht</label>
+      <label class="opt"><input type="radio" name="mode" value="auto"> Automatisch (Nacht 22–7 Uhr)</label>
+    </fieldset>
+
+    <label class="row">Tag <input type="range" id="dayB" min="10" max="100" step="5"><output id="dayBv"></output></label>
+    <label class="row">Nacht <input type="range" id="nightB" min="5" max="100" step="5"><output id="nightBv"></output></label>
+    <label class="opt"><input type="checkbox" id="nightOff"> Nachts aus (0–6 Uhr), gegen Einbrennen</label>
+    <label class="row">Auflösung
+      <select id="res">
+        <option value="auto">Automatisch</option>
+        <option value="1">320 × 240 (Retro)</option>
+        <option value="2">640 × 480</option>
+        <option value="4">1280 × 960</option>
+      </select>
+    </label>
+    <p class="hint">Helligkeit gilt für den gewählten Modus. Klick aufs Zahnrad öffnet diese Einstellungen, Klick aufs Bild schaltet Vollbild um.</p>
+  </div>
+</div>
+
+<script>
+/*
+  Browser Crew: browser port of SegmentCrew (MIT, Copyright 2026 SegmentCrew contributors),
+  based on include/Crew.hpp, include/Segments.hpp, src/crew.cpp and include/Readout.hpp
+  of https://github.com/pcupit/segmentcrew.
+
+  Status: development step, not a finished product.
+  - Shows Vienna time with the original animation logic (scheduler, workers, ladders, cargo).
+  - Settings via the star icon: day/night mode, brightness, resolution. Click the image for fullscreen, F also works.
+
+  Why this version exists:
+  1. Screensaver: the HTML page is the test bed for a later desktop screensaver (.saver / .scr),
+     which would wrap this page in a WebView. The logic is kept free of browser-only calls so it can be
+     moved to other runtimes.
+  2. Classic Macintosh (Macintosh SE FDHD, 512x342, 1 bit): the pure logic (Crew.hpp, Segments.hpp)
+     is a candidate for a Toolbox app. Float maths and the cubic entrances() search may need
+     simplifying on a 68000 without FPU.
+  3. Commodore 64 (next target): 1 MHz 6510, 8-bit, no floats, hardware sprites. The animation
+     would need fixed-point maths, a smaller planner for entrances(), and a 320x200 hires bitmap
+     renderer. This is a rewrite of the rendering and most of the maths, using this page as the reference
+     output.
+
+  Reference: the browser version is the canonical behaviour to compare other ports against.
+*/
+'use strict';
+
+// ---------- constants (Crew.hpp / Segments.hpp) ----------
+const BOUNDARY = 10000, FLOOR_Y = 224, LEAD = 3000;
+const EXCHANGE = 7000, FIRST_EXIT = 12000, EXIT_GAP = 600, MS_PER_PIXEL = 8;
+const VERTICAL = 1.57079633, DIAGONAL = -0.54;
+const ORIGINS = [22, 82, 186, 246];
+const MASKS = [0x3f, 6, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 7, 0x7f, 0x6f];
+const A = 0, D = 3, G = 6;
+
+const CREW_BARS = [
+  [{x:10,y:1},{x:42,y:1},{x:48,y:6},{x:42,y:10},{x:10,y:10},{x:4,y:6}],
+  [{x:46,y:10},{x:51,y:16},{x:51,y:41},{x:46,y:47},{x:42,y:41},{x:42,y:16}],
+  [{x:46,y:53},{x:51,y:59},{x:51,y:84},{x:46,y:90},{x:42,y:84},{x:42,y:59}],
+  [{x:10,y:90},{x:42,y:90},{x:48,y:94},{x:42,y:99},{x:10,y:99},{x:4,y:94}],
+  [{x:6,y:53},{x:10,y:59},{x:10,y:84},{x:6,y:90},{x:1,y:84},{x:1,y:59}],
+  [{x:6,y:10},{x:10,y:16},{x:10,y:41},{x:6,y:47},{x:1,y:41},{x:1,y:16}],
+  [{x:10,y:45},{x:42,y:45},{x:48,y:50},{x:42,y:54},{x:10,y:54},{x:4,y:50}]
+];
+
+// Readout.hpp: 5x7 glyphs for digits 0-9, ':', '/', '-'
+const GLYPHS = [
+  [14,17,17,17,17,17,14], [4,12,4,4,4,4,14],
+  [14,17,1,2,4,8,31], [30,1,1,14,1,1,30],
+  [2,6,10,18,31,2,2], [31,16,16,30,1,1,30],
+  [14,16,16,30,17,17,14], [31,1,2,4,8,8,8],
+  [14,17,17,14,17,17,14], [14,17,17,15,1,1,14],
+  [0,0,4,0,4,0,0], [1,1,2,4,8,16,16], [0,0,0,14,0,0,0]
+];
+
+// Colours (RGB565, same values as crew.cpp)
+const C = {
+  dark: 0x10e4, green: 0x3fee, ink: 0x0842, steel: 0x7410,
+  blue: 0x2b71, yellow: 0xff05, orange: 0xfba0, white: 0xe73c,
+  pure: 0xffff, track: 0x62e5, lamp: 0xfe0f, glint: 0xfff4,
+  gear: 0x8c51
+};
+
+// ---------- settings ----------
+const STORE_KEY = 'browsercrew.settings';
+const DEFAULTS = { mode: 'auto', dayBright: 80, nightBright: 35, res: 'auto', nightOff: true };
+function loadSettings() {
+  try {
+    return Object.assign({}, DEFAULTS, JSON.parse(localStorage.getItem(STORE_KEY) || '{}'));
+  } catch (e) {
+    return Object.assign({}, DEFAULTS);
+  }
+}
+function saveSettings() {
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(settings)); } catch (e) { /* private mode */ }
+}
+let settings = loadSettings();
+
+// ---------- helpers ----------
+const trunc = Math.trunc;
+const dist = (x) => (x < 0 ? -x : x);
+const roundf = (v) => (v < 0 ? -Math.round(-v) : Math.round(v));
+const lcg = (s) => (Math.imul(1664525, s) + 1013904223) >>> 0;
+function ramp(t, start, end) {
+  if (t <= start) return 0;
+  if (t >= end) return 1;
+  const f = (t - start) / (end - start);
+  return f * f * (3 - 2 * f);
+}
+function mix(a, b, f) { return a + trunc((b - a) * f + (b >= a ? 0.5 : -0.5)); }
+
+const cssCache = new Map();
+function css(c) {
+  let s = cssCache.get(c);
+  if (!s) {
+    const r5 = (c >> 11) & 31, g6 = (c >> 5) & 63, b5 = c & 31;
+    s = `rgb(${(r5 << 3) | (r5 >> 2)},${(g6 << 2) | (g6 >> 4)},${(b5 << 3) | (b5 >> 2)})`;
+    cssCache.set(c, s);
+  }
+  return s;
+}
+
+// ---------- segment model (Segments.hpp) ----------
+function format(h, m) {
+  return [MASKS[trunc(h / 10)], MASKS[h % 10], MASKS[trunc(m / 10)], MASKS[m % 10]];
+}
+function diff(from, to) {
+  return { removed: from & ~to & 127, added: to & ~from & 127, unchanged: from & to & 127 };
+}
+
+// ---------- Crew.hpp ----------
+class Job {
+  constructor(slot, mate, edge, delay, lane, install) {
+    this.slot = slot; this.mate = mate; this.edge = edge; this.delay = delay;
+    this.lane = lane; this.install = install;
+    this.base = 0; this.arrival = 0; this.passY = 0; this.leave = 0; this.exitX = 0;
+  }
+  clone() { return Object.assign(new Job(0, 0, 0, 0, 0, false), this); }
+  digit() { return trunc(this.slot / 7); }
+  id() { return this.slot % 7; }
+  upright() { const i = this.id(); return i !== A && i !== G && i !== D; }
+  center() {
+    const X = [26, 46, 46, 26, 6, 6, 26], Y = [71, 94, 136, 159, 136, 94, 115];
+    const i = this.id();
+    return { x: ORIGINS[this.digit()] + X[i], y: Y[i] };
+  }
+  clearAt() { return this.leave + dist(this.exitX - this.base) * MS_PER_PIXEL; }
+  departureX(t) {
+    if (t <= this.leave) return this.base;
+    if (t >= this.clearAt()) return this.exitX;
+    return this.base + (this.exitX < 0 ? -1 : 1) * trunc((t - this.leave) / MS_PER_PIXEL);
+  }
+  pickup() { return this.mate < 0 ? BOUNDARY : (this.passY ? 5400 : 4000); }
+  latestArrival() {
+    if (this.passY) return this.install ? 4300 : 3300;
+    if (this.mate >= 0) return this.install ? 3800 : 1800;
+    return this.install ? 7500 : 6900;
+  }
+  walkX(t) {
+    if (t <= this.delay) return this.edge;
+    if (t >= this.arrival) return this.base;
+    return this.edge + trunc((this.base - this.edge) * (t - this.delay) / (this.arrival - this.delay));
+  }
+}
+
+class Plan {
+  constructor() {
+    this.before = [0, 0, 0, 0];
+    this.jobs = [];
+    this.count = 0; this.pairs = 0; this.additions = 0; this.passes = 0;
+    this.first = 0; this.finish = 0;
+  }
+
+  placeLadders() {
+    const J = this.jobs;
+    this.passes = 0;
+    for (let i = 0; i < this.count; i++) {
+      const a = J[i];
+      if (a.install || a.mate < 0) continue;
+      const b = J[a.mate];
+      const p = a.center(), q = b.center();
+      if (dist(p.x - q.x) > 48 || dist(p.y - q.y) > 48) continue;
+      const mid = trunc((p.x + q.x) / 2);
+      const dir = p.x <= q.x ? 1 : -1;
+      const ax = mid - 12 * dir, bx = mid + 12 * dir;
+      if (mid < 22 || mid > 297) continue;
+      let free = true;
+      for (let k = 0; k < this.count; k++)
+        if (J[k].passY && (dist(J[k].base - ax) < 18 || dist(J[k].base - bx) < 18)) free = false;
+      if (!free) continue;
+      a.base = ax; b.base = bx;
+      a.passY = b.passY = trunc((p.y + q.y) / 2);
+      this.passes++;
+    }
+    for (let i = 0; i < this.count; i++) if (!J[i].passY) {
+      let best = -1;
+      for (let shift = -16; shift <= 16; shift += 2) {
+        const x = J[i].center().x + shift;
+        if (x < 10 || x > 309) continue;
+        let gap = 22;
+        for (let k = 0; k < this.count; k++)
+          if (k < i || J[k].passY) {
+            const d = dist(J[k].base - x);
+            if (d < gap) gap = d;
+          }
+        const score = gap * 20 - dist(dist(shift) - 12);
+        if (score > best) { best = score; J[i].base = x; }
+      }
+    }
+  }
+
+  entrances(seed) {
+    const J = this.jobs, n_ = this.count;
+    this.first = n_ > 5 ? -LEAD : 0;
+    const order = new Array(n_);
+    for (let i = 0; i < n_; i++) {
+      let n = i;
+      while (n && J[order[n - 1]].latestArrival() > J[i].latestArrival()) {
+        order[n] = order[n - 1];
+        n--;
+      }
+      order[n] = i;
+    }
+    for (let n = 0; n < n_; n++) {
+      const idx = order[n];
+      const j = J[idx];
+      let best = 100000000;
+      let choice = j.clone();
+      for (let door = 0; door < 2; door++) {
+        const trial = j.clone();
+        trial.edge = door ? 355 : -35;
+        let walk = 400 + 8 * dist(trial.edge - j.base);
+        const available = j.latestArrival() - this.first;
+        if (walk > available) walk = available;
+        for (let t = this.first; t + walk <= j.latestArrival(); t += 200) {
+          trial.delay = t;
+          trial.arrival = t + walk;
+          seed = lcg(seed);
+          let cost = (seed >>> 24) + (trial.edge === j.edge ? 0 : 90);
+          let ideal = this.first + n * 650;
+          if (ideal > j.latestArrival() - walk) ideal = j.latestArrival() - walk;
+          cost += trunc(dist(t - ideal) / 4);
+          for (let k = 0; k < n; k++) {
+            const other = J[order[k]];
+            const gap = dist(other.delay - t);
+            if (other.edge === trial.edge && gap < 600) cost += 10000;
+            else if (gap < 400) cost += 500;
+            for (let ms = t; ms < trial.arrival + 400; ms += 100) {
+              if (ms < other.delay || ms > other.arrival + 500) continue;
+              const dx = dist(trial.walkX(ms) - other.walkX(ms));
+              if (dx < 20) cost += (20 - dx) * 15;
+            }
+          }
+          if (cost < best) { best = cost; choice = trial.clone(); }
+        }
+      }
+      J[idx] = choice;
+    }
+  }
+
+  departures() {
+    const J = this.jobs;
+    this.finish = FIRST_EXIT;
+    let both = false;
+    for (let i = 0; i < this.count; i++) {
+      J[i].exitX = J[i].base < 160 ? -35 : 355;
+      if (J[i].exitX !== J[0].exitX) both = true;
+    }
+    for (let i = 0; i < this.count; i++) {
+      const j = J[i];
+      let ahead = 0;
+      for (let k = 0; k < this.count; k++) {
+        const other = J[k];
+        if (other.exitX !== j.exitX) continue;
+        if (other.base === j.base ? k < i
+            : dist(other.base - j.exitX) < dist(j.base - j.exitX)) ahead++;
+      }
+      const offset = both && j.exitX > 0 ? trunc(EXIT_GAP / 2) : 0;
+      j.leave = FIRST_EXIT + offset + ahead * EXIT_GAP;
+      if (j.clearAt() > this.finish) this.finish = j.clearAt();
+    }
+  }
+
+  make(from, to, seed) {
+    this.before = from.slice();
+    this.count = 0; this.pairs = 0; this.additions = 0;
+    this.jobs = [];
+    for (let d = 0; d < 4; d++) {
+      const ch = diff(from[d], to[d]);
+      for (let i = 0; i < 7; i++) {
+        if (!((ch.removed | ch.added) & (1 << i))) continue;
+        seed = lcg(seed);
+        const install = (ch.added & (1 << i)) !== 0;
+        if (install) this.additions++;
+        this.jobs.push(new Job(7 * d + i, -1, (seed >>> 31) ? 355 : -35, 0, this.count % 3, install));
+        this.count++;
+      }
+    }
+    const J = this.jobs;
+    for (;;) {
+      let best = 1000000, a = -1, b = -1;
+      for (let i = 0; i < this.count; i++) if (!J[i].install && J[i].mate < 0)
+        for (let j = 0; j < this.count; j++) if (J[j].install && J[j].mate < 0) {
+          const p = J[i].center(), q = J[j].center();
+          const x = p.x - q.x, y = p.y - q.y;
+          const cost = x * x + y * y;
+          if (cost < best) { best = cost; a = i; b = j; }
+        }
+      if (a < 0) break;
+      J[a].mate = b;
+      J[b].mate = a;
+      J[b].lane = J[a].lane;
+      this.pairs++;
+    }
+    this.placeLadders();
+    this.entrances(seed);
+    this.departures();
+  }
+
+  stationary(t) {
+    const face = this.before.slice();
+    for (const j of this.jobs) {
+      const d = j.digit(), bit = 1 << j.id();
+      if (j.install && t >= BOUNDARY) face[d] |= bit;
+      if (!j.install && t >= j.pickup()) face[d] &= ~bit;
+    }
+    return face;
+  }
+}
+
+// Pose (Crew.hpp)
+function pose(plan, index, t) {
+  const j = plan.jobs[index];
+  const pin = j.center();
+  const base = j.base, ground = FLOOR_Y - j.lane * 6;
+  const paired = j.mate >= 0, high = j.passY !== 0;
+  const side = j.edge < 0 ? 1 : -1;
+  const climbStart = paired && !high && j.install ? 8000 : j.arrival + 400;
+  const climbEnd = climbStart + 1500;
+  const descent = !j.install && paired ? (high ? 7700 : 4600) : 10500;
+  const height = ramp(t, climbStart, climbEnd) - ramp(t, descent, descent + 1400);
+  let x = j.walkX(t);
+  let workY = pin.y;
+  if (high) {
+    const pass = j.install ? 1 - ramp(t, 7450, 9000) : ramp(t, 5900, 6600);
+    workY = mix(pin.y, j.passY, pass);
+  }
+  const feet = mix(ground, workY + 18, height);
+  let direction = t < climbStart ? side : (pin.x > base ? 1 : -1);
+  let grip = side * 6, reach = 0, hand = 0;
+  if (paired) {
+    const other = plan.jobs[j.mate].base;
+    const toward = other > base ? 1 : (other < base ? -1 : (j.install ? -1 : 1));
+    if (high) {
+      hand = ramp(t, 6150, 6800) - ramp(t, 7200, 7900);
+      if (hand > 0) direction = toward;
+      reach = mix(0, 5 * toward, hand);
+      grip = mix(6 * toward, 12 * toward, hand);
+    } else {
+      const meet = trunc((base + other) / 2);
+      let travel = j.install ? ramp(t, 3900, 7000) : ramp(t, 6000, 7000);
+      travel -= ramp(t, 7000, 8000);
+      if (travel > 0) {
+        x = mix(base, meet - 10 * toward, travel);
+        direction = t < 7000 ? toward : -toward;
+      }
+      grip = mix(6 * toward, 10 * toward, travel);
+    }
+  }
+  if (t >= j.leave) {
+    direction = j.exitX < 0 ? -1 : 1;
+    x = j.departureX(t);
+  }
+  const carrying = j.install
+    ? ((!paired || t >= EXCHANGE) && t < BOUNDARY)
+    : (t >= j.pickup() && (!paired || t < EXCHANGE));
+  const lock = j.install ? ramp(t, 9300, BOUNDARY) : 1 - ramp(t, j.pickup(), j.pickup() + 600);
+  const load = { x: mix(x + grip, pin.x, lock), y: mix(feet - 18, pin.y, lock) };
+  const angle = DIAGONAL * (1 - hand) * (1 - lock) + lock * (j.upright() ? -VERTICAL : 0);
+  const tip = (high && j.passY < pin.y ? j.passY : pin.y) - 13;
+  const ladder = ramp(t, climbStart - 400, climbStart) - ramp(t, descent + 1400, descent + 1900);
+  const moving = (t > j.delay && t < j.arrival)
+    || (height > 0 && height < 1)
+    || (paired && !high && t > (j.install ? 3900 : 6000) && t < 8000)
+    || (high && (j.install ? (t > 7450 && t < 9000) : (t > 5900 && t < 6600)))
+    || (t > j.leave && t < j.clearAt());
+  const step = moving ? (trunc((t - j.delay) / 165) % 2 !== 0 ? 1 : -1) : 0;
+  return {
+    x, feet, ladder: mix(ground, tip, ladder), ground, direction, step,
+    carrying, load, angle, reach
+  };
+}
+
+// ---------- drawing (crew.cpp, full canvas; logical 320x240, scaled by backing store) ----------
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+
+function rect(x, y, w, h, c) { ctx.fillStyle = css(c); ctx.fillRect(x, y, w, h); }
+function tri(x0, y0, x1, y1, x2, y2, c) {
+  ctx.fillStyle = css(c);
+  ctx.beginPath();
+  ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.lineTo(x2, y2);
+  ctx.closePath(); ctx.fill();
+}
+function line(x0, y0, x1, y1, c) {
+  ctx.strokeStyle = css(c); ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x0 + 0.5, y0 + 0.5); ctx.lineTo(x1 + 0.5, y1 + 0.5); ctx.stroke();
+}
+function disc(x, y, r, c) {
+  ctx.fillStyle = css(c);
+  ctx.beginPath(); ctx.arc(x + 0.5, y + 0.5, r, 0, Math.PI * 2); ctx.fill();
+}
+
+function bar(v, x, y) {
+  for (let i = 1; i < 5; i++)
+    tri(x + v[0].x, y + v[0].y, x + v[i].x, y + v[i].y, x + v[i + 1].x, y + v[i + 1].y, C.pure);
+  for (let i = 0; i < 6; i++) {
+    const e = v[(i + 1) % 6];
+    line(x + v[i].x, y + v[i].y, x + e.x, y + e.y, C.green);
+  }
+}
+
+function colon(dots) {
+  for (const y of [100, 130]) {
+    disc(160, y, 4, dots ? C.green : C.dark);
+    if (dots) disc(160, y, 3, C.pure);
+  }
+}
+
+function digits(face, dots) {
+  for (let d = 0; d < 4; d++) for (let i = 0; i < 7; i++) {
+    if (!(face[d] & (1 << i))) continue;
+    bar(CREW_BARS[i], ORIGINS[d], 65);
+  }
+  colon(dots);
+}
+
+function field(x, text) {
+  for (const ch of text) {
+    const id = ch === ':' ? 10 : ch === '/' ? 11 : ch === '-' ? 12 : ch.charCodeAt(0) - 48;
+    for (let row = 0; row < 7; row++) for (let col = 0; col < 5; col++)
+      if (GLYPHS[id][row] & (16 >> col)) rect(x + 2 * col, 11 + 3 * row, 2, 3, C.pure);
+    x += 14;
+  }
+}
+
+// Gear icon replaces the Wi-Fi symbol. Drawn as a 7x7 pixel bitmap on the
+// same grid as the header digits (2 px wide, 3 px tall cells, same rows).
+// Settings icon: a 5x7 star on the same grid as the header digits.
+const GEAR_X = 306;
+const GEAR_BITMAP = [
+  '..X..',
+  'X.X.X',
+  '.XXX.',
+  'XXXXX',
+  '.XXX.',
+  'X.X.X',
+  '..X..'
+];
+function gear(color) {
+  GEAR_BITMAP.forEach((row, r) => {
+    for (let c = 0; c < row.length; c++)
+      if (row[c] === 'X') rect(GEAR_X + 2 * c, 11 + 3 * r, 2, 3, color);
+  });
+}
+
+function header(clock, date) {
+  rect(0, 0, 320, 32, C.dark);
+  field(22, clock);
+  field(156, date);
+  gear(C.pure);
+}
+
+function ladder(j, p) {
+  if (p.ladder >= p.ground) return;
+  const x = j.base;
+  for (const side of [-7, 7]) rect(x + side, p.ladder, 2, p.ground - p.ladder, C.steel);
+  for (let y = p.ground - 5; y >= p.ladder; y -= 9) rect(x - 5, y, 12, 2, C.steel);
+}
+
+function worker(p) {
+  const x = p.x, y0 = p.feet;
+  if (x < -14 || x > 334) return;
+  let y = y0;
+  for (const s of [-1, 1]) {
+    const f = y - (p.step * s > 0 ? 3 : 0);
+    const leg = x + s * 3 + (y === p.ground ? s * p.step : 0);
+    rect(leg - 2, y - 9, 4, f - y + 9, C.blue);
+    rect(leg - 2 + (p.direction < 0 ? -1 : 0), f - 2, 5, 3, C.ink);
+    rect(leg - 2, f - 2, 4, 1, C.white);
+  }
+  y -= p.step === 1 ? 1 : 0;
+  rect(x - 6, y - 17, 12, 11, C.ink);
+  rect(x - 5, y - 17, 10, 9, C.orange);
+  for (const s of [-3, 2]) rect(x + s, y - 16, 2, 8, C.yellow);
+  rect(x - 5, y - 12, 10, 2, C.white);
+  rect(x - 5, y - 24, 10, 7, C.ink);
+  rect(x - 4 + p.direction, y - 23, 8, 5, C.lamp);
+  rect(x + 2 * p.direction - 1, y - 23, 2, 3, C.ink);
+  rect(x - 5, y - 27, 10, 4, C.yellow);
+  rect(x - 3, y - 29, 6, 3, C.yellow);
+  rect(x - 1, y - 28, 2, 3, C.glint);
+  rect(x - 6 + p.direction, y - 25, 12, 2, C.orange);
+  for (const s of [-1, 1]) {
+    let hand = p.carrying ? y - 17 : (y < p.ground ? y - 16 + s * p.step * 4 : y - 12 + s * p.step);
+    let end = x + 7 * s;
+    if (s * p.reach > 0) { end += p.reach; hand = y - 19; }
+    for (let k = 0; k < 3; k++) line(x + 4 * s, y - 16 + k, end, hand + k, C.blue);
+    rect(end - 1, hand, 3, 3, C.white);
+  }
+}
+
+function cargo(p) {
+  if (!p.carrying) return;
+  const c = Math.cos(p.angle), s = Math.sin(p.angle);
+  const shape = [[-16, -5], [16, -5], [21, 0], [16, 4], [-16, 4], [-21, 0]];
+  const v = shape.map(([x, y]) => ({
+    x: p.load.x + roundf(c * x - s * y),
+    y: p.load.y + roundf(s * x + c * y)
+  }));
+  bar(v, 0, 0);
+}
+
+// ---------- time (Europe/Vienna) ----------
+const vFormat = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/Vienna', hourCycle: 'h23',
+  year: 'numeric', month: '2-digit', day: '2-digit',
+  hour: '2-digit', minute: '2-digit', second: '2-digit'
+});
+function vparts(ms) {
+  const o = {};
+  for (const p of vFormat.formatToParts(new Date(ms))) o[p.type] = p.value;
+  return o;
+}
+function faceAt(sec) {
+  const v = vparts(sec * 1000);
+  return format(+v.hour, +v.minute);
+}
+function newSeed() { return crypto.getRandomValues(new Uint32Array(1))[0]; }
+
+// ---------- resolution ----------
+let curScale = 0;
+function resolutionScale() {
+  if (settings.res !== 'auto') return +settings.res;
+  const k = Math.min(innerWidth / 320, innerHeight / 240) * (devicePixelRatio || 1);
+  return Math.min(8, Math.max(1, Math.round(k)));
+}
+function applyResolution() {
+  const s = resolutionScale();
+  if (s === curScale) return;
+  curScale = s;
+  canvas.width = 320 * s;
+  canvas.height = 240 * s;
+  canvas.classList.toggle('crisp', s === 1);
+}
+
+// ---------- scheduler (crew.cpp tick) ----------
+const plan = new Plan();
+const state = { prepared: 0, deadline: 0 };
+const NORMAL_START = 60000 - BOUNDARY;
+
+function isNight(hour) {
+  if (settings.mode === 'nacht') return true;
+  if (settings.mode === 'tag') return false;
+  return hour >= 22 || hour < 7;
+}
+
+// Pixel shift against image retention: the whole picture moves by at most
+// 1-2 px, one step per minute, along a fixed loop (stays inside the frame).
+const SHIFT = [[0,0],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1]];
+function shiftFor(minuteEpoch) {
+  return SHIFT[Math.floor(minuteEpoch / 60) % SHIFT.length];
+}
+
+function paintFrame(face, dots, t, clock, date, minuteEpoch) {
+  ctx.setTransform(curScale, 0, 0, curScale, 0, 0);
+  ctx.fillStyle = css(C.dark);
+  ctx.fillRect(0, 0, 320, 240);
+  const [sx, sy] = shiftFor(minuteEpoch);
+  ctx.save();
+  ctx.translate(sx, sy);
+  header(clock, date);
+
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, 40, 320, 192); ctx.clip();
+  digits(face, dots);
+  rect(0, 225, 320, 2, C.steel);
+  for (let x = 0; x < 320; x += 16)
+    for (let k = 0; k < 4; k++) rect(x + 3 - k, 228 + k, 8, 1, C.track);
+
+  const n = t < -LEAD ? 0 : plan.count;
+  const actors = [];
+  for (let i = 0; i < n; i++) actors.push(pose(plan, i, t));
+  for (let i = 0; i < n; i++) ladder(plan.jobs[i], actors[i]);
+  for (let lane = 2; lane >= 0; lane--)
+    for (let i = 0; i < n; i++) if (plan.jobs[i].lane === lane) {
+      cargo(actors[i]);
+      worker(actors[i]);
+    }
+  ctx.restore();
+  ctx.restore();
+}
+
+// Dim / night: multiply the whole frame with a grey (day) or warm (night) factor.
+function applyDim(night, bright) {
+  if (bright >= 1 && !night) return;
+  const b = bright;
+  ctx.save();
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.fillStyle = night
+    ? `rgb(${Math.round(255 * b)},${Math.round(255 * b * 0.6)},${Math.round(255 * b * 0.35)})`
+    : `rgb(${Math.round(255 * b)},${Math.round(255 * b)},${Math.round(255 * b)})`;
+  ctx.fillRect(0, 0, 320, 240);
+  ctx.restore();
+}
+
+function frame() {
+  applyResolution();
+  const now = Date.now();
+  const sec = Math.floor(now / 1000);
+  const ms = now % 1000;
+  const minute = sec - sec % 60;
+  const phase = (sec % 60) * 1000 + ms;
+  const dots = sec % 2 === 0;
+  const v = vparts(now);
+  const clock = `${v.hour}:${v.minute}:${v.second}`;
+  const date = `${v.day}/${v.month}/${v.year}`;
+
+  if (phase >= NORMAL_START - LEAD && state.prepared !== minute + 60) {
+    state.prepared = minute + 60;
+    plan.make(faceAt(minute), faceAt(minute + 60), newSeed());
+  }
+  const approaching = state.prepared === minute + 60 && phase >= NORMAL_START + plan.first;
+  const active = approaching || (state.deadline === minute && phase + BOUNDARY < plan.finish);
+
+  if (active) {
+    const due = approaching ? minute + 60 : minute;
+    if (state.deadline !== due) state.deadline = due;
+    const t = approaching ? phase - NORMAL_START : phase + BOUNDARY;
+    paintFrame(plan.stationary(t), dots, t, clock, date, minute);
+  } else {
+    state.deadline = 0;
+    paintFrame(faceAt(minute), dots, -LEAD - 1, clock, date, minute);
+  }
+
+  const night = isNight(+v.hour);
+  const bright = (night ? settings.nightBright : settings.dayBright) / 100;
+  applyDim(night, bright);
+
+  // Screen off 0-6 Uhr (burn-in protection), if enabled
+  if (settings.nightOff && +v.hour < 6) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  requestAnimationFrame(frame);
+}
+
+// ---------- settings panel ----------
+const panel = document.getElementById('panel');
+const card = document.getElementById('card');
+const dayB = document.getElementById('dayB');
+const nightB = document.getElementById('nightB');
+const dayBv = document.getElementById('dayBv');
+const nightBv = document.getElementById('nightBv');
+const resSel = document.getElementById('res');
+const nightOff = document.getElementById('nightOff');
+
+function syncPanel() {
+  for (const r of document.querySelectorAll('input[name=mode]')) r.checked = r.value === settings.mode;
+  dayB.value = settings.dayBright; dayBv.textContent = settings.dayBright + ' %';
+  nightB.value = settings.nightBright; nightBv.textContent = settings.nightBright + ' %';
+  resSel.value = String(settings.res);
+  nightOff.checked = !!settings.nightOff;
+}
+function openPanel() { syncPanel(); panel.hidden = false; }
+function closePanel() { panel.hidden = true; }
+
+for (const r of document.querySelectorAll('input[name=mode]'))
+  r.addEventListener('change', () => { settings.mode = r.value; saveSettings(); });
+dayB.addEventListener('input', () => {
+  settings.dayBright = +dayB.value; dayBv.textContent = dayB.value + ' %'; saveSettings();
+});
+nightB.addEventListener('input', () => {
+  settings.nightBright = +nightB.value; nightBv.textContent = nightB.value + ' %'; saveSettings();
+});
+nightOff.addEventListener('change', () => { settings.nightOff = nightOff.checked; saveSettings(); });
+resSel.addEventListener('change', () => {
+  settings.res = resSel.value; saveSettings(); applyResolution();
+});
+document.getElementById('close').addEventListener('click', closePanel);
+panel.addEventListener('click', (e) => { if (e.target === panel) closePanel(); });
+card.addEventListener('click', (e) => e.stopPropagation());
+
+// ---------- canvas clicks: gear opens settings, else fullscreen ----------
+canvas.addEventListener('click', (e) => {
+  const r = canvas.getBoundingClientRect();
+  const lx = (e.clientX - r.left) / r.width * 320;
+  const ly = (e.clientY - r.top) / r.height * 240;
+  if (lx >= 298 && lx <= 320 && ly >= 6 && ly <= 36) { openPanel(); return; }
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+  else document.exitFullscreen?.();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closePanel();
+  if ((e.key === 'f' || e.key === 'F') && panel.hidden && !(e.target instanceof HTMLInputElement)) {
+    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+    else document.exitFullscreen?.();
+  }
+});
+
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
