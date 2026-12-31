@@ -12,7 +12,9 @@ Dieses Repo ist ein Fork und entwickelt die Idee für andere Plattformen weiter.
 
 Eine einzelne HTML-Datei ([`index.html`](index.html)), ohne Abhängigkeiten, läuft offline und zeigt die Wiener Zeit.
 
-Herunterladen und im Browser öffnen.
+**Direkt ausprobieren: <https://siegfriedegger.github.io/SegmentCrew/>**
+
+Oder `index.html` herunterladen und im Browser öffnen.
 
 - Zahnrad oben rechts: Modus Tag / Nacht / Automatisch (22–7 Uhr), Helligkeit getrennt für Tag und Nacht, Auflösung
 - Klick aufs Bild oder Taste **F**: Vollbild
